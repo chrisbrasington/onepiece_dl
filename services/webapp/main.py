@@ -32,6 +32,15 @@ except ImportError:
 storage = Storage()
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
+# Short hash of this file, shown in the reader so you can tell at a glance
+# whether the browser is running the deployed build or a cached copy.
+try:
+    import hashlib
+    with open(os.path.abspath(__file__), "rb") as _f:
+        BUILD = hashlib.sha1(_f.read()).hexdigest()[:7]
+except OSError:
+    BUILD = "unknown"
+
 app = FastAPI(title="One Piece Library")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -266,7 +275,9 @@ def read(chapter: int):
     pdf_url = f"/pdf/{chapter}"
     pdf_url_js = json.dumps(pdf_url)
     dl_url = f"{pdf_url}?dl=1"
-    return f"""<!doctype html>
+    # The reader's app JS is inlined here, so a cached page pins stale JS on
+    # phones. Keep the tiny per-request HTML uncached; static libs still cache.
+    html = f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -321,6 +332,8 @@ def read(chapter: int):
     #back-btn-end:hover {{ color:#ccc; }}
     #loading {{ position:absolute; inset:0; display:flex; align-items:center;
                 justify-content:center; color:#555; font-size:14px; }}
+    #build-tag {{ position:absolute; top:2px; left:4px; font-size:9px; color:#667;
+                  font-family:monospace; opacity:.6; pointer-events:none; z-index:40; }}
     /*#dbg {{ position:absolute; top:8px; right:8px; background:rgba(0,0,0,.75);
             color:#ffd23f; font-size:10px; font-family:monospace; padding:6px 8px;
             border-radius:6px; pointer-events:none; z-index:30; white-space:pre;
@@ -339,6 +352,7 @@ def read(chapter: int):
     <button id="fs-btn" title="Fullscreen"></button>
   </div>
   <div id="viewer">
+    <div id="build-tag">build {BUILD}</div>
     <div id="loading">Loading&hellip;</div>
     <canvas id="page-canvas" style="display:none"></canvas>
     <canvas id="page-canvas-over"></canvas>
@@ -638,9 +652,28 @@ def read(chapter: int):
     // Zoom + pan
     (function() {{
       const viewer = document.getElementById('viewer');
+      let _pd = null;                 // previous pinch distance
+      let _drag = null, _sc = false;  // active pan / suppress-click
+      let _touches = 0;               // live touch-point count
+      let _pinchLock = false;         // block single-finger pan during/just after a pinch
+      let _pinchTimer = null;
+      // A pinch isn't "over" until every finger lifts. Hold the pan lock for a
+      // short tolerance after the last finger so a lingering finger from an
+      // uneven release can't snap into a pan.
+      function releasePinchLock() {{
+        clearTimeout(_pinchTimer);
+        _pinchTimer = setTimeout(() => {{ _pinchLock = false; }}, 250);
+      }}
+      function onTouchEndOrCancel(e) {{
+        _touches = e.touches.length;
+        if (_touches < 2) _pd = null;
+        if (_pinchLock) {{ _drag = null; if (_touches === 0) releasePinchLock(); }}
+      }}
       // Pinch to zoom
-      let _pd = null;
-      viewer.addEventListener('touchstart', e => {{ if (e.touches.length === 2) _pd = null; }}, {{passive: true}});
+      viewer.addEventListener('touchstart', e => {{
+        _touches = e.touches.length;
+        if (_touches >= 2) {{ _pd = null; _pinchLock = true; _drag = null; clearTimeout(_pinchTimer); }}
+      }}, {{passive: true}});
       viewer.addEventListener('touchmove', e => {{
         if (e.touches.length !== 2) return;
         const dx = e.touches[0].clientX - e.touches[1].clientX;
@@ -664,16 +697,16 @@ def read(chapter: int):
         _pd = dist;
         e.preventDefault();
       }}, {{passive: false}});
-      viewer.addEventListener('touchend', e => {{ if (e.touches.length < 2) _pd = null; }}, {{passive: true}});
-      // Drag to pan when zoomed
-      let _drag = null, _sc = false;
+      viewer.addEventListener('touchend', onTouchEndOrCancel, {{passive: true}});
+      viewer.addEventListener('touchcancel', onTouchEndOrCancel, {{passive: true}});
+      // Drag to pan when zoomed — single finger only
       viewer.addEventListener('click', e => {{ if (_sc) {{ e.stopPropagation(); _sc = false; }} }}, true);
       viewer.addEventListener('pointerdown', e => {{
-        if (e.isPrimary && zoomLevel > 1)
+        if (e.isPrimary && zoomLevel > 1 && !_pinchLock && _touches < 2)
           _drag = {{x: e.clientX, y: e.clientY, px0: panX, py0: panY, moved: false}};
       }});
       viewer.addEventListener('pointermove', e => {{
-        if (!_drag || !e.isPrimary) return;
+        if (!_drag || !e.isPrimary || _pinchLock) return;
         const dx = e.clientX - _drag.x, dy = e.clientY - _drag.y;
         if (Math.abs(dx) > 4 || Math.abs(dy) > 4) _drag.moved = true;
         if (_drag.moved) {{ panX = _drag.px0 + dx; panY = _drag.py0 + dy; applyZoom(); }}
@@ -702,6 +735,7 @@ def read(chapter: int):
   </script>
 </body>
 </html>"""
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/", response_class=HTMLResponse)
