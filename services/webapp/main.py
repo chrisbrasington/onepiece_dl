@@ -646,7 +646,21 @@ def read(chapter: int):
         const dx = e.touches[0].clientX - e.touches[1].clientX;
         const dy = e.touches[0].clientY - e.touches[1].clientY;
         const dist = Math.sqrt(dx * dx + dy * dy);
-        if (_pd !== null) {{ zoomLevel = Math.max(1, Math.min(MAX_ZOOM, zoomLevel * dist / _pd)); applyZoom(); }}
+        if (_pd !== null) {{
+          const newZoom = Math.max(1, Math.min(MAX_ZOOM, zoomLevel * dist / _pd));
+          // Focal-point zoom: keep the point between the fingers anchored so the
+          // image doesn't jump. Transform maps a local point to
+          // center + z*p + pan, so for zoom ratio r = newZoom/zoomLevel and focal
+          // offset F from center: pan' = F*(1 - r) + r*pan.
+          const r = newZoom / zoomLevel;
+          const rect = viewer.getBoundingClientRect();
+          const fx = (e.touches[0].clientX + e.touches[1].clientX) / 2 - (rect.left + rect.width / 2);
+          const fy = (e.touches[0].clientY + e.touches[1].clientY) / 2 - (rect.top + rect.height / 2);
+          panX = fx * (1 - r) + r * panX;
+          panY = fy * (1 - r) + r * panY;
+          zoomLevel = newZoom;
+          applyZoom();
+        }}
         _pd = dist;
         e.preventDefault();
       }}, {{passive: false}});
