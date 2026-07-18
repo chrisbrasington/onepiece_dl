@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Backfill CBZ files for chapters that have a PDF but no CBZ yet.
+"""Build CBZ files from existing chapter PDFs (no downloading).
 
 New downloads get a CBZ automatically, but chapters fetched before that existed
 only have a PDF. This walks the storage, finds every chapter with a PDF and no
 CBZ, and rebuilds the CBZ from the PDF (same logic as the webapp's "Make CBZ"
 button). Safe to re-run — existing CBZ files are left alone.
 
+For downloading missing chapters from the web, see backfill_chapters.py.
+
 Usage (from the repo root):
-    python scripts/backfill_cbz.py                 # scan ./data (or $ONEPIECE_STORAGE)
-    python scripts/backfill_cbz.py --storage ./data
-    python scripts/backfill_cbz.py --dry-run       # just list what's missing
+    python scripts/cbz_from_pdfs.py                 # scan ./data (or $ONEPIECE_STORAGE)
+    python scripts/cbz_from_pdfs.py --storage ./data
+    python scripts/cbz_from_pdfs.py --dry-run       # just list what's missing
 
 Needs PyMuPDF (it's in the webapp's requirements):
     pip install PyMuPDF
