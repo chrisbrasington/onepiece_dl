@@ -3,9 +3,16 @@ import requests
 from PIL import Image
 from bs4 import BeautifulSoup
 import re
+from urllib.parse import urljoin, urlparse
 
 from .storage import Storage
 from .cbz import images_to_cbz
+
+
+class IncompleteChapterError(Exception):
+    """Raised when one or more real manga pages (not ads/filtered images) could
+    not be downloaded. Signals that we must abort rather than write a partial
+    CBZ/PDF for the chapter."""
 
 # Patterns that mark an acceptable image, matched against the WHOLE URL (host or
 # path) — e.g. "wp-content"/"cdn" are path markers, not hosts. Junk patterns are
@@ -40,8 +47,20 @@ BLOCKED_PATTERNS = [
 
 class MangaDownloader:
     BASE_URL = "https://www.read-onepiece-manga.com/manga/one-piece-chapter-{}/"
-    TABLE_OF_CONTENTS_URL = 'https://w17.read-onepiece-manga.com/'
+    # The host subdomain rotates (w17, w35, w37, ...). Old subdomains (and www)
+    # 301 to the current one — until their DNS is dropped — so the table of
+    # contents is fetched via www and we follow redirects to the live host.
+    TABLE_OF_CONTENTS_URL = 'https://www.read-onepiece-manga.com/'
+    # Fallback per-chapter page URL, used when the table of contents is down
+    # (it sometimes 500s while chapter pages keep loading). Chapter links now
+    # carry a title slug ("one-piece-chapter-1197-love-is-defense/"); the bare
+    # number URL redirects to it. "{host}" is filled with the live host found
+    # via the table of contents when possible. Override via CHAPTER_URL_TEMPLATE.
+    CHAPTER_URL_TEMPLATE = "https://{host}/manga/one-piece-chapter-{chapter}/"
+    DEFAULT_HOST = "w37.read-onepiece-manga.com"
     IMAGE_EXTENSION = ".jpeg"
+    # Network timeout (seconds) for page/image fetches.
+    REQUEST_TIMEOUT = 30
 
     # Matches downloaded page images ("1161_10.png", "onepiece_1.jpeg") and the
     # bot's "_compressed.jpg" temp files. Does NOT match the chapter PDFs or the
@@ -83,8 +102,14 @@ class MangaDownloader:
 
     def _download_pages(self, images, name_prefix):
         """Download a list of image URLs into the work dir as
-        ``<name_prefix>_<n>.<ext>``. Returns the list of saved paths."""
+        ``<name_prefix>_<n>.<ext>``. Returns the list of saved paths.
+
+        Ad/filtered images (rejected by is_allowed) are skipped silently. But if
+        an *allowed* image — a real manga page — fails to download, that's a hard
+        failure: we raise IncompleteChapterError rather than continue and end up
+        writing a CBZ/PDF that's missing pages."""
         images_on_disk = []
+        failed = []
         for i, image_url in enumerate(images):
             print(f"Downloading image {i+1}... {image_url}", end=' ')
 
@@ -93,10 +118,11 @@ class MangaDownloader:
                 continue
 
             try:
-                response = requests.get(image_url)
+                response = requests.get(image_url, timeout=self.REQUEST_TIMEOUT)
                 response.raise_for_status()
             except Exception as e:
-                print(f"Failed to download image: {e}")
+                print(f"Failed to download page image: {e}")
+                failed.append((image_url, str(e)))
                 continue
 
             ext = os.path.splitext(image_url)[1].split('?')[0]
@@ -109,6 +135,20 @@ class MangaDownloader:
 
             images_on_disk.append(image_path)
             print('ok')
+
+        if failed:
+            # Clean up whatever partial pages we did fetch so a later retry starts
+            # from a clean slate and no stray pages leak into a future build.
+            for path in images_on_disk:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            raise IncompleteChapterError(
+                f"{len(failed)} of {len(failed) + len(images_on_disk)} real page(s) "
+                f"failed to download; refusing to build a partial chapter. "
+                f"First failure: {failed[0][0]} ({failed[0][1]})"
+            )
         return images_on_disk
 
     def download_chapter(self, chapter, delete_images=True):
@@ -278,19 +318,47 @@ class MangaDownloader:
         return "One Piece Chapter"
 
     def get_url(self, chapter):
-        return self.get_url_from_table_of_contents(chapter)
+        """Resolve a chapter's page URL. Prefers the link from the table of
+        contents (correct live subdomain and title slug); falls back to the
+        direct per-chapter URL when the homepage is down. Returns None if the
+        chapter isn't available yet."""
+        url, host = self.get_url_from_table_of_contents(chapter)
+        if url:
+            print(f"[url] using chapter page from table of contents: {url}")
+            return url
+        return self.get_direct_url(chapter, host or self.DEFAULT_HOST)
 
     def get_url_from_table_of_contents(self, chapter):
-        response = requests.get(self.TABLE_OF_CONTENTS_URL)
-        response.raise_for_status()
+        """Returns (chapter_url or None, live host or None)."""
+        try:
+            response = requests.get(self.TABLE_OF_CONTENTS_URL, timeout=self.REQUEST_TIMEOUT)
+            response.raise_for_status()
+        except requests.RequestException as e:
+            print(f"[url] table of contents not available ({e})")
+            return None, None
+        host = urlparse(response.url).hostname
+        # Match ".../one-piece-chapter-1197/" or "...-1197-love-is-defense/", but
+        # not "...-11970/" or a special like "...-1197-5/".
+        pattern = re.compile(rf"/one-piece-chapter-{chapter}(?:-[a-z][^/]*)?/?$")
         soup = BeautifulSoup(response.content, 'html.parser')
-        links = soup.find_all('a', href=True)
-        chapter_str = f"one-piece-chapter-{chapter}"
-        for link in links:
+        for link in soup.find_all('a', href=True):
             href = link['href']
-            if chapter_str in href:
-                return href
-        return None
+            if pattern.search(href):
+                return urljoin(response.url, href), host
+        return None, host
+
+    def get_direct_url(self, chapter, host):
+        template = os.environ.get("CHAPTER_URL_TEMPLATE") or self.CHAPTER_URL_TEMPLATE
+        url = template.format(chapter, host=host, chapter=chapter)
+        try:
+            resp = requests.get(url, timeout=self.REQUEST_TIMEOUT)
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            print(f"[url] chapter page not available ({e}): {url}")
+            return None
+        # Follow redirects to the slugged URL.
+        print(f"[url] using chapter page: {resp.url}")
+        return resp.url
 
     def images_to_pdf(self, image_paths, output_pdf, preview_image=None):
         """
