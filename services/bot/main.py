@@ -277,21 +277,37 @@ async def _before_autopost():
     await bot.wait_until_ready()
 
 
-async def handle_download(interaction: discord.Interaction, url: str, chapter: int = None):
+async def handle_download(interaction: discord.Interaction, url: str = None, chapter: int = None):
+    # Defer FIRST. Discord drops the interaction ("Unknown interaction", 10062)
+    # if we don't acknowledge within 3s, so no network calls before this.
     await interaction.response.defer(ephemeral=True, thinking=True)
 
     try:
-        manga_title = bot.downloader.download_and_get_title(url, chapter)
+        # All downloader calls do blocking HTTP/PIL work. Run them in a thread
+        # so the event loop keeps the gateway heartbeat alive.
+        if url is None and chapter:
+            url = await asyncio.to_thread(bot.downloader.get_url, chapter)
+            print(f'Chapter {chapter} URL: {url}')
+        if not url:
+            await interaction.edit_original_response(
+                content=f'Chapter {chapter} may not yet be released, check back next Sunday'
+            )
+            return
+
+        manga_title = await asyncio.to_thread(bot.downloader.download_and_get_title, url, chapter)
         trim = trim_title(manga_title)
 
         if chapter:
-            path, images = bot.downloader.download_chapter(chapter, delete_images=False)
+            path, images = await asyncio.to_thread(
+                bot.downloader.download_chapter, chapter, delete_images=False
+            )
         else:
             output_name = trim.replace(" ", "_").lower()
-            path, images = bot.downloader.download_from_url(
+            path, images = await asyncio.to_thread(
+                bot.downloader.download_from_url,
                 url,
                 output_name=output_name,
-                delete_images=False
+                delete_images=False,
             )
 
         if path is None or not images:
@@ -378,7 +394,7 @@ async def handle_download(interaction: discord.Interaction, url: str, chapter: i
         # webapp too. Only for real chapter downloads (which build a CBZ) — a
         # raw /url grab doesn't. No-op if BACKUP_PATH is unset; never fatal.
         if chapter:
-            sync_to_backup(bot.storage)
+            await asyncio.to_thread(sync_to_backup, bot.storage)
 
         print(f"Chapter {'from URL' if not chapter else chapter} uploaded successfully")
 
@@ -399,7 +415,7 @@ async def check_napier_video(interaction: discord.Interaction, chapter: int = No
     if chapter is None:
         chapter = bot.downloader.get_last_chapter()
 
-    result, exists = check_one_piece_chapter_video(api_key, chapter)
+    result, exists = await asyncio.to_thread(check_one_piece_chapter_video, api_key, chapter)
 
     if exists:
         await interaction.followup.send(result)
@@ -411,17 +427,14 @@ async def check_napier_video(interaction: discord.Interaction, chapter: int = No
 @tree.command(name="check", description="Check the latest chapter of One Piece")
 async def check_latest_chapter(interaction: discord.Interaction):
     chapter = bot.downloader.get_last_chapter() + 1
-    url = bot.downloader.get_url(chapter)
-    print(f'Latest chapter URL (probably {chapter}): {url}')
-    await handle_download(interaction, url, chapter)
+    print(f'/check: looking for chapter {chapter}')
+    await handle_download(interaction, chapter=chapter)
 
 
 @tree.command(name="chapter", description="Download a specific chapter of One Piece")
 @app_commands.describe(chapter="The chapter number to download")
 async def download_chapter(interaction: discord.Interaction, chapter: int):
-    url = bot.downloader.get_url(chapter)
-    print(f'Chapter {chapter} URL: {url}')
-    await handle_download(interaction, url, chapter)
+    await handle_download(interaction, chapter=chapter)
 
 
 @tree.command(name="url", description="Download a chapter using a direct URL")

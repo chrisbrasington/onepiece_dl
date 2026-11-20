@@ -61,6 +61,13 @@ class MangaDownloader:
     IMAGE_EXTENSION = ".jpeg"
     # Network timeout (seconds) for page/image fetches.
     REQUEST_TIMEOUT = 30
+    # Some image CDNs (cdn.imgchest.com, as of ch. 1199) 403 the default
+    # "python-requests/x.y" User-Agent. Send a browser UA on every request.
+    # Override via HTTP_USER_AGENT in .env if a host starts blocking this one.
+    DEFAULT_USER_AGENT = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    )
 
     # Matches downloaded page images ("1161_10.png", "onepiece_1.jpeg") and the
     # bot's "_compressed.jpg" temp files. Does NOT match the chapter PDFs or the
@@ -72,6 +79,14 @@ class MangaDownloader:
         # Back-compat aliases so existing callers that reference these keep working.
         self.OUTPUT_DIR = self.storage.work_dir
         self.LAST_CHAPTER_FILE = self.storage.last_chapter_file
+        self.session = requests.Session()
+        self.session.headers["User-Agent"] = (
+            os.environ.get("HTTP_USER_AGENT") or self.DEFAULT_USER_AGENT
+        )
+
+    def _get(self, url, **kwargs):
+        kwargs.setdefault("timeout", self.REQUEST_TIMEOUT)
+        return self.session.get(url, **kwargs)
 
     def delete_images(self):
         for file in os.listdir(self.storage.work_dir):
@@ -79,7 +94,7 @@ class MangaDownloader:
                 os.remove(os.path.join(self.storage.work_dir, file))
 
     def download_and_get_title(self, url, chapter=None):
-        response = requests.get(url)
+        response = self._get(url)
         response.raise_for_status()
         soup = BeautifulSoup(response.content, 'html.parser')
 
@@ -118,7 +133,7 @@ class MangaDownloader:
                 continue
 
             try:
-                response = requests.get(image_url, timeout=self.REQUEST_TIMEOUT)
+                response = self._get(image_url)
                 response.raise_for_status()
             except Exception as e:
                 print(f"Failed to download page image: {e}")
@@ -167,8 +182,13 @@ class MangaDownloader:
             return None, []
 
         output_pdf = self.storage.pdf_path(chapter)
+        # The bot and calibre uploader treat "PDF exists" as "chapter ready".
+        # Build it under a temp name (not matched by the storage PDF regex) and
+        # rename it into place LAST, after preview/CBZ/discord copy/meta exist,
+        # so a consumer polling mid-build never sees a half-written chapter.
+        tmp_pdf = output_pdf + ".part"
         preview_path = self.storage.preview_path(chapter)
-        self.images_to_pdf(images_on_disk, output_pdf, preview_image=preview_path)
+        self.images_to_pdf(images_on_disk, tmp_pdf, preview_image=preview_path)
 
         # Build a CBZ alongside the PDF, straight from the freshly-downloaded
         # pages (best quality — no PDF round-trip). Done before delete_images().
@@ -178,7 +198,7 @@ class MangaDownloader:
         # Build a Discord-sized copy now, while the source pages still exist, so
         # the bot can post chapters whose full PDF exceeds Discord's upload limit.
         # The full PDF is never altered — calibre and the webapp always use it.
-        discord_copy = self.ensure_discord_copy(output_pdf, images_on_disk)
+        discord_copy = self.ensure_discord_copy(tmp_pdf, images_on_disk, pdf_name=output_pdf)
 
         self.storage.write_meta(
             chapter,
@@ -189,6 +209,7 @@ class MangaDownloader:
             cbz=os.path.basename(output_cbz),
             discord_pdf=(os.path.basename(discord_copy) if discord_copy else None),
         )
+        os.replace(tmp_pdf, output_pdf)  # atomic publish; must stay last
 
         print(f"Chapter {chapter} downloaded as PDF: {output_pdf}")
 
@@ -197,16 +218,17 @@ class MangaDownloader:
 
         return output_pdf, images_on_disk
 
-    def ensure_discord_copy(self, full_pdf, image_paths, limit=None):
+    def ensure_discord_copy(self, full_pdf, image_paths, limit=None, pdf_name=None):
         """If full_pdf exceeds Discord's upload limit, build a compressed sibling
         in the discord_pdfs dir (same filename, rebuilt from the source pages) and
         return its path. Otherwise return None — the full PDF fits and should be
-        posted as-is. The full PDF is left untouched. Call while page images exist."""
+        posted as-is. The full PDF is left untouched. Call while page images exist.
+        pdf_name names the copy when full_pdf is a temp file (defaults to full_pdf)."""
         if limit is None:
             limit = int(float(os.environ.get("DISCORD_PDF_LIMIT", 10 * 1024 * 1024)))
         if os.path.getsize(full_pdf) <= limit:
             return None
-        dpath = self.storage.discord_copy_for(full_pdf)
+        dpath = self.storage.discord_copy_for(pdf_name or full_pdf)
         target = int(limit * 0.95)  # leave headroom under the hard limit
         print(f"[discord] full PDF over {limit} bytes; building compressed copy")
         self.compress_pdf_to_size(image_paths, dpath, target)
@@ -240,7 +262,7 @@ class MangaDownloader:
 
     def find_images(self, url):
         try:
-            response = requests.get(url)
+            response = self._get(url)
             response.raise_for_status()
             soup = BeautifulSoup(response.content, 'html.parser')
 
@@ -331,7 +353,7 @@ class MangaDownloader:
     def get_url_from_table_of_contents(self, chapter):
         """Returns (chapter_url or None, live host or None)."""
         try:
-            response = requests.get(self.TABLE_OF_CONTENTS_URL, timeout=self.REQUEST_TIMEOUT)
+            response = self._get(self.TABLE_OF_CONTENTS_URL)
             response.raise_for_status()
         except requests.RequestException as e:
             print(f"[url] table of contents not available ({e})")
@@ -351,7 +373,7 @@ class MangaDownloader:
         template = os.environ.get("CHAPTER_URL_TEMPLATE") or self.CHAPTER_URL_TEMPLATE
         url = template.format(chapter, host=host, chapter=chapter)
         try:
-            resp = requests.get(url, timeout=self.REQUEST_TIMEOUT)
+            resp = self._get(url)
             resp.raise_for_status()
         except requests.RequestException as e:
             print(f"[url] chapter page not available ({e}): {url}")
