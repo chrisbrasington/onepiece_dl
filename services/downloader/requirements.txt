@@ -1,3 +1,4 @@
 requests
 Pillow
 beautifulsoup4
+pillow-avif-plugin
