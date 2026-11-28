@@ -5,3 +5,4 @@ beautifulsoup4
 discord
 google-api-python-client
 python-dotenv
+pillow-avif-plugin

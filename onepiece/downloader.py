@@ -5,9 +5,11 @@ from bs4 import BeautifulSoup
 import re
 from urllib.parse import urljoin, urlparse
 
+import pillow_avif
+from PIL import Image
+
 from .storage import Storage
 from .cbz import images_to_cbz
-
 
 class IncompleteChapterError(Exception):
     """Raised when one or more real manga pages (not ads/filtered images) could
@@ -32,16 +34,17 @@ ALLOWED_DOMAINS = [
     r"nangca\.com",
     r"mangaread\.org",
     r"mangaclash\.com",
+    r"img\.palscans\.org",
 ] + _env_extra_hosts()
 
 BLOCKED_PATTERNS = [
-    r"\.avif$",
     r"wanted-poster\.png",
     r"One-Piece-Manga\.webp",
     r"fiver",
     r"ck-cdn\.com",
-    r"\.webp$",
     r"imageshack\.com",
+    #r"\.avif$",
+    #r"\.webp$",
 ]
 
 
@@ -141,7 +144,7 @@ class MangaDownloader:
                 continue
 
             ext = os.path.splitext(image_url)[1].split('?')[0]
-            if ext.lower() not in ['.jpg', '.jpeg', '.png']:
+            if ext.lower() not in ['.jpg', '.jpeg', '.png', '.webp', '.avif']:
                 ext = self.IMAGE_EXTENSION  # fallback extension
 
             image_path = os.path.join(self.storage.work_dir, f"{name_prefix}_{i+1}{ext}")
