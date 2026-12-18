@@ -8,6 +8,7 @@ Layout under the root:
     pdfs/      one piece - <chapter>.pdf      (final chapter PDFs)
     cbz/       one piece - <chapter>.cbz      (comic-archive copies)
     previews/  <chapter>.png                  (first-page cover thumbnails)
+      thumbs/  <chapter>.webp               (small grid thumbnails, built by the webapp)
     meta/      <chapter>.json                 (chapter metadata sidecars)
     requests/  <chapter>.request              (webapp -> downloader queue)
     work/      <chapter>_<n>.<ext>            (transient page images)

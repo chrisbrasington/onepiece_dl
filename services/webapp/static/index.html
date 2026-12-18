@@ -131,7 +131,7 @@ function toast(msg){
 
 function card(c){
   const thumb = c.has_preview
-    ? `<a class="thumb" href="/read/${c.chapter}"><img src="/preview/${c.chapter}" alt="Ch ${c.chapter}" loading="lazy" decoding="async"></a>`
+    ? `<a class="thumb" href="/read/${c.chapter}"><img src="/thumb/${c.chapter}" alt="Ch ${c.chapter}" loading="lazy" decoding="async"></a>`
     : `<a class="thumb ph" href="/read/${c.chapter}">📖</a>`;
   const pages = c.pages ? `${c.pages} pages` : '';
   const cbz = c.has_cbz

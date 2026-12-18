@@ -237,6 +237,52 @@ def preview(chapter: int):
     return FileResponse(path, media_type="image/png")
 
 
+THUMB_WIDTH = 400   # 2x the ~190px grid card, so it stays sharp on HiDPI
+THUMB_QUALITY = 78
+
+
+def thumb_path(store, chapter):
+    return os.path.join(store.preview_dir, "thumbs", f"{chapter}.webp")
+
+
+def ensure_thumb(store, chapter):
+    """Return the path of a small WebP thumbnail for a chapter's preview,
+    building (or rebuilding, if the preview is newer) it on first request.
+    Returns None when there's no preview."""
+    src = store.preview_path(chapter)
+    if not os.path.exists(src):
+        return None
+    dst = thumb_path(store, chapter)
+    if os.path.exists(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
+        return dst
+    from PIL import Image
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    with Image.open(src) as im:
+        im = im.convert("RGB")
+        if im.width > THUMB_WIDTH:
+            im = im.resize((THUMB_WIDTH, round(im.height * THUMB_WIDTH / im.width)),
+                           Image.LANCZOS)
+        # Write to a temp name and rename, so a concurrent request never
+        # serves a half-written file.
+        tmp = f"{dst}.{os.getpid()}.tmp"
+        im.save(tmp, "WEBP", quality=THUMB_QUALITY, method=4)
+    os.replace(tmp, dst)
+    return dst
+
+
+@app.get("/thumb/{chapter}")
+def thumb(chapter: int):
+    try:
+        path = ensure_thumb(storage, chapter)
+    except OSError:
+        path = None
+    if path is None:
+        # No preview, or it couldn't be decoded: fall back to the original.
+        return preview(chapter)
+    return FileResponse(path, media_type="image/webp",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/pdf/{chapter}")
 def pdf(chapter: int, dl: int = 0):
     path = storage.pdf_path(chapter)
